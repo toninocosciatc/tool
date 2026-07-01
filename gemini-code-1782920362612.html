@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Webcam Displacement Tool</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: sans-serif;
+            background: #111;
+            color: #fff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            overflow: hidden;
+        }
+        #canvasContainer {
+            position: relative;
+            width: 90vw;
+            max-width: 500px;
+            aspect-ratio: 1;
+            background: #000;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        .controls {
+            margin-top: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            width: 90vw;
+            max-width: 500px;
+        }
+        label {
+            font-size: 14px;
+            display: flex;
+            justify-content: space-between;
+        }
+        input[type="range"] {
+            width: 100%;
+            margin-top: 5px;
+        }
+        #fileInput {
+            display: none;
+        }
+        .btn {
+            background: #007bff;
+            color: white;
+            padding: 12px;
+            border: none;
+            border-radius: 6px;
+            font-weight: bold;
+            text-align: center;
+            cursor: pointer;
+        }
+        video {
+            display: none; /* Nascondiamo il video nativo, serve solo come sorgente dati */
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvasContainer">
+        <canvas id="outputCanvas"></canvas>
+    </div>
+
+    <div class="controls">
+        <button class="btn" onclick="document.getElementById('fileInput').click()">Carica la tua Immagine</button>
+        <input type="file" id="fileInput" accept="image/*">
+
+        <label>
+            Intensità Distorsione: <span id="intensityVal">30</span>
+        </label>
+        <input type="range" id="intensity" min="0" max="100" value="30">
+    </div>
+
+    <video id="webcam" autoplay playsinline></video>
+
+    <script>
+        const video = document.getElementById('webcam');
+        const canvas = document.getElementById('outputCanvas');
+        const ctx = canvas.getContext('2d');
+        const fileInput = document.getElementById('fileInput');
+        const intensityInput = document.getElementById('intensity');
+        const intensityVal = document.getElementById('intensityVal');
+
+        let baseImage = new Image();
+        let distortionIntensity = 30;
+
+        // Immagine di placeholder iniziale (puoi sostituirla con la tua)
+        baseImage.src = 'https://picsum.photos/500/500'; 
+
+        // Configura il Canvas al caricamento dell'immagine
+        baseImage.onload = () => {
+            canvas.width = 500;
+            canvas.height = 500;
+        };
+
+        intensityInput.addEventListener('input', (e) => {
+            distortionIntensity = parseInt(e.target.value);
+            intensityVal.textContent = distortionIntensity;
+        });
+
+        // Gestione caricamento immagine da mobile/desktop
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    baseImage.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        // Avvia la Webcam (ottimizzata per mobile)
+        async function initWebcam() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: "user", width: 250, height: 250 },
+                    audio: false
+                });
+                video.srcObject = stream;
+            } catch (err) {
+                alert("Errore nell'accesso alla webcam. Controlla i permessi.");
+                console.error(err);
+            }
+        }
+
+        // Processing Loop (Displacement Map via CPU Canvas)
+        function processFrame() {
+            if (video.readyState === video.HAVE_ENOUGH_DATA && baseImage.complete) {
+                
+                // 1. Creiamo un canvas temporaneo per leggere i pixel della webcam
+                const tempCanvas = document.createElement('canvas');
+                tempCanvas.width = canvas.width;
+                tempCanvas.height = canvas.height;
+                const tempCtx = tempCanvas.getContext('2d');
+                
+                // Specchiamo la webcam per renderla più naturale su mobile
+                tempCtx.translate(canvas.width, 0);
+                tempCtx.scale(-1, 1);
+                tempCtx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                
+                const webcamData = tempCtx.getImageData(0, 0, canvas.width, canvas.height);
+                const webcamPixels = webcamData.data;
+
+                // 2. Disegniamo l'immagine di base sul canvas principale per prenderne i dati
+                ctx.drawImage(baseImage, 0, 0, canvas.width, canvas.height);
+                const baseData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const basePixels = baseData.data;
+
+                // 3. Creiamo l'output
+                const outputData = ctx.createImageData(canvas.width, canvas.height);
+                const outputPixels = outputData.data;
+
+                const width = canvas.width;
+                const height = canvas.height;
+
+                // 4. Algoritmo di displacement basato sulla luminosità della webcam
+                for (let y = 0; y < height; y++) {
+                    for (let x = 0; x < width; x++) {
+                        const idx = (y * width + x) * 4;
+
+                        // Calcoliamo la luminosità del pixel della webcam (Formula standard YUV/Grayscale)
+                        const r = webcamPixels[idx];
+                        const g = webcamPixels[idx + 1];
+                        const b = webcamPixels[idx + 2];
+                        const brightness = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+
+                        // Calcoliamo lo spostamento (offset) in base alla luminosità
+                        // Sottraiamo 0.5 per avere spostamenti sia positivi che negativi
+                        const offsetX = Math.floor((brightness - 0.5) * distortionIntensity);
+                        const offsetY = Math.floor((brightness - 0.5) * distortionIntensity);
+
+                        // Troviamo le coordinate sorgente nell'immagine originale
+                        let srcX = x + offsetX;
+                        let srcY = y + offsetY;
+
+                        // Preveniamo l'uscita dai bordi dell'immagine
+                        if (srcX < 0) srcX = 0;
+                        if (srcX >= width) srcX = width - 1;
+                        if (srcY < 0) srcY = 0;
+                        if (srcY >= height) srcY = height - 1;
+
+                        const srcIdx = (srcY * width + srcX) * 4;
+
+                        // Applichiamo i pixel dell'immagine di base distorta all'output
+                        outputPixels[idx]     = basePixels[srcIdx];     // R
+                        outputPixels[idx + 1] = basePixels[srcIdx + 1]; // G
+                        outputPixels[idx + 2] = basePixels[srcIdx + 2]; // B
+                        outputPixels[idx + 3] = basePixels[srcIdx + 3]; // A
+                    }
+                }
+
+                // Disegnamo il risultato finale
+                ctx.putImageData(outputData, 0, 0);
+            }
+            requestAnimationFrame(processFrame);
+        }
+
+        // Start
+        initWebcam().then(() => {
+            requestAnimationFrame(processFrame);
+        });
+    </script>
+</body>
+</html>
